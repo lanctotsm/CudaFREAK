@@ -46,6 +46,12 @@ cmake -DCMAKE_INSTALL_PREFIX=/Users/YourName/path/toFolder/ -DOpenCV_DIR=/Users/
 
 cmake -DCMAKE_INSTALL_PREFIX=/Users/YourName/path/toFolder/ -DOpenCV_DIR=/Users/YourName/path/to/OpenCv/ -DUSE_SSE=OFF ..
 
+### CUDA ACCELERATED EXTRACTION (optional)
+
+- SET USE_CUDA=ON (default)
+- Requires a CUDA compiler/toolkit at build time and a CUDA-capable GPU at runtime
+- If CUDA is unavailable, the library automatically falls back to the CPU implementation
+
 make
 (sudo) make install
 

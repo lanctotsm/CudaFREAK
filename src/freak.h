@@ -55,6 +55,14 @@ public:
            , const vector<int>& selectedPairs = vector<int>()
          );
 
+    FREAK( bool orientationNormalized
+         , bool scaleNormalized
+         , float patternScale
+         , int nbOctave
+         , const vector<int>& selectedPairs
+         , bool useGPU
+         );
+
     virtual ~FREAK();
 
     // Not used TODO
@@ -76,6 +84,12 @@ public:
     */
     vector<int> selectPairs( const vector<Mat>& images, vector<vector<KeyPoint> >& keypoints,
                       const double corrThresh = 0.7, bool verbose = true );
+
+    /** enable/disable GPU execution path (when built with CUDA support). */
+    void setUseGPU( bool useGPU );
+
+    /** true if GPU execution path is currently enabled. */
+    bool useGPU() const;
 
 //    AlgorithmInfo* info() const;
 

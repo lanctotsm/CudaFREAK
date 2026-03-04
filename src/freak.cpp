@@ -151,10 +151,16 @@ struct FREAKImpl {
            , float patternScale_
            , int nbOctave_
            , const std::vector<int>& vector_
+           , bool useGPU_
          );
 
     ~FREAKImpl();
     void compute( const Mat& image, std::vector<KeyPoint>& keypoints, Mat& descriptors ) const;
+    bool computeGpuDescriptors( const Mat& image,
+                                const Mat& integralImage,
+                                std::vector<KeyPoint>& keypoints,
+                                const std::vector<int>& kpScaleIdx,
+                                Mat& descriptors ) const;
 
     /** create the pattern lookup table for all orientation and scale
          * @param filename (optional) vector containing the selected pairs
@@ -184,20 +190,35 @@ struct FREAKImpl {
     float patternScale; //scaling of the pattern
     int nbOctaves; //number of octaves
     bool extAll; // true if all pairs need to be extracted for pairs selection
+    bool gpuEnabled; // true if GPU path is enabled by user
     PatternPoint* patternLookup; // look-up table for the pattern points (position+sigma of all points at all scales and orientation)
     int patternSizes[CV_FREAK_NB_SCALES]; // size of the pattern at a specific scale (used to check if a point is within image boundaries)
     DescriptionPair descriptionPairs[CV_FREAK_NB_PAIRS];
     OrientationPair orientationPairs[CV_FREAK_NB_ORIENPAIRS];
 };
 
+#ifdef FREAK_HAVE_CUDA
+bool freakComputePointsCuda( const cv::Mat& image,
+                             const cv::Mat& integralImage,
+                             const std::vector<float>& kpX,
+                             const std::vector<float>& kpY,
+                             const std::vector<int>& kpScaleIdx,
+                             bool orientationNormalized,
+                             const void* patternLookup,
+                             const void* orientationPairs,
+                             std::vector<uchar>& pointsValues,
+                             std::vector<float>& angles );
+#endif
+
 
 FREAKImpl::FREAKImpl( bool orientationNormalized, bool scaleNormalized,
-              float patternScale, int nbOctaves, const std::vector<int>& selectedPairs )
+              float patternScale, int nbOctaves, const std::vector<int>& selectedPairs, bool useGPU )
     : orientationNormalized(orientationNormalized)
     , scaleNormalized(scaleNormalized)
     , patternScale(patternScale)
     , nbOctaves(nbOctaves)
     , extAll(false)
+    , gpuEnabled(useGPU)
 {
     buildPattern(selectedPairs);
 }
@@ -305,6 +326,61 @@ void FREAKImpl::buildPattern( const std::vector<int>& selectedPairs )
     }
 }
 
+bool FREAKImpl::computeGpuDescriptors( const Mat& image,
+                                       const Mat& integralImage,
+                                       std::vector<KeyPoint>& keypoints,
+                                       const std::vector<int>& kpScaleIdx,
+                                       Mat& descriptors ) const
+{
+#ifdef FREAK_HAVE_CUDA
+    if( !gpuEnabled || keypoints.empty() )
+        return false;
+
+    std::vector<float> kpX(keypoints.size());
+    std::vector<float> kpY(keypoints.size());
+    for( size_t k = 0; k < keypoints.size(); ++k ) {
+        kpX[k] = keypoints[k].pt.x;
+        kpY[k] = keypoints[k].pt.y;
+    }
+
+    std::vector<uchar> pointsValues;
+    std::vector<float> angles;
+    if( !freakComputePointsCuda(image,
+                                integralImage,
+                                kpX,
+                                kpY,
+                                kpScaleIdx,
+                                orientationNormalized,
+                                (const void*)patternLookup,
+                                (const void*)orientationPairs,
+                                pointsValues,
+                                angles) ) {
+        return false;
+    }
+
+    descriptors = Mat::zeros(keypoints.size(), CV_FREAK_NB_PAIRS/8, CV_8U);
+    std::bitset<CV_FREAK_NB_PAIRS>* ptr = (std::bitset<CV_FREAK_NB_PAIRS>*)
+                                          (descriptors.data+(keypoints.size()-1)*descriptors.step[0]);
+
+    for( size_t k = keypoints.size(); k--; ) {
+        keypoints[k].angle = angles[k];
+        const uchar* pointValues = &pointsValues[k*CV_FREAK_NB_POINTS];
+        for( int m = CV_FREAK_NB_PAIRS; m--; ) {
+            ptr->set(m, pointValues[descriptionPairs[m].i] > pointValues[descriptionPairs[m].j]);
+        }
+        --ptr;
+    }
+    return true;
+#else
+    (void)image;
+    (void)integralImage;
+    (void)keypoints;
+    (void)kpScaleIdx;
+    (void)descriptors;
+    return false;
+#endif
+}
+
 void FREAKImpl::compute( const Mat& image, std::vector<KeyPoint>& keypoints, Mat& descriptors ) const {
 
 #if CV_SSSE3
@@ -360,6 +436,10 @@ void FREAKImpl::compute( const Mat& image, std::vector<KeyPoint>& keypoints, Mat
             }
         }
     }
+
+    // Try CUDA acceleration first for the standard extraction path.
+    if( !extAll && computeGpuDescriptors(image, imgIntegral, keypoints, kpScaleIdx, descriptors) )
+        return;
 
     // allocate descriptor memory, estimate orientations, extract descriptors
     if( !extAll ) {
@@ -661,7 +741,13 @@ void FREAKImpl::drawPattern()
 /* FREAK interface implementation */
 FREAK::FREAK( bool orientationNormalized, bool scaleNormalized
             , float patternScale, int nbOctave, const std::vector<int>& selectedPairs )
-    : impl(new FREAKImpl(orientationNormalized, scaleNormalized, patternScale, nbOctave, selectedPairs))
+    : impl(new FREAKImpl(orientationNormalized, scaleNormalized, patternScale, nbOctave, selectedPairs, true))
+{
+}
+
+FREAK::FREAK( bool orientationNormalized, bool scaleNormalized
+            , float patternScale, int nbOctave, const std::vector<int>& selectedPairs, bool useGPU )
+    : impl(new FREAKImpl(orientationNormalized, scaleNormalized, patternScale, nbOctave, selectedPairs, useGPU))
 {
 }
 
@@ -683,6 +769,16 @@ std::vector<int> FREAK::selectPairs( const std::vector<Mat>& images, std::vector
                                      const double corrTresh, bool verbose )
 {
     return impl->selectPairs(images, keypoints, corrTresh, verbose);
+}
+
+void FREAK::setUseGPU( bool useGPU )
+{
+    impl->gpuEnabled = useGPU;
+}
+
+bool FREAK::useGPU() const
+{
+    return impl->gpuEnabled;
 }
 
 int FREAK::descriptorSize() const {
